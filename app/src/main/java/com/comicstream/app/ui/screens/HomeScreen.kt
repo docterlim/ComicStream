@@ -2,11 +2,13 @@ package com.comicstream.app.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -22,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.comicstream.app.data.local.AppStorage
+import com.comicstream.app.domain.model.FavoriteFolder
 import com.comicstream.app.domain.model.ProtocolType
 import com.comicstream.app.domain.model.ReadingHistory
 import com.comicstream.app.domain.model.ServerConfig
@@ -36,11 +39,14 @@ fun HomeScreen(
     onEditServer: (ServerConfig) -> Unit,
     onOpenServer: (ServerConfig) -> Unit,
     onOpenHistory: (ReadingHistory) -> Unit,
+    onOpenFavorite: (FavoriteFolder) -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val servers by storage.servers.collectAsState()
     val history by storage.history.collectAsState()
+    val favorites by storage.favorites.collectAsState()
     var menuServer by remember { mutableStateOf<ServerConfig?>(null) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -82,12 +88,21 @@ fun HomeScreen(
         ) {
             if (history.isNotEmpty()) {
                 item {
-                    Text(
-                        "최근 본 만화 (이어보기)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "최근 본 만화 (이어보기)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        TextButton(onClick = { showClearHistoryDialog = true }) {
+                            Text("전체 삭제", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(history, key = { it.id }) { item ->
                             val thumbFile = storage.getThumbnailFile(item.serverId, item.filePath)
@@ -119,6 +134,26 @@ fun HomeScreen(
                                                 modifier = Modifier.size(40.dp)
                                             )
                                         }
+
+                                        // 최근 본 만화 개별 삭제 버튼
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(6.dp)
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.6f))
+                                                .clickable { storage.removeHistory(item.id) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "기록 삭제",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+
                                         Surface(
                                             color = Color.Black.copy(alpha = 0.7f),
                                             shape = RoundedCornerShape(6.dp),
@@ -247,6 +282,79 @@ fun HomeScreen(
                     }
                 }
             }
+
+            // 등록된 원격 서버 밑에 즐겨찾기 섹션
+            item {
+                Text(
+                    "즐겨찾기",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            if (favorites.isEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAFC))
+                    ) {
+                        Text(
+                            "폴더 탐색기에서 별(★) 아이콘을 눌러 자주 보는 폴더를 즐겨찾기에 등록하세요.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF64748B),
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                }
+            } else {
+                items(favorites, key = { it.id }) { fav ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onOpenFavorite(fav) },
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Star,
+                                contentDescription = null,
+                                tint = Color(0xFFFACC15),
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    fav.folderName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    "${fav.serverAlias} • ${fav.folderPath}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFF64748B),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(onClick = { storage.removeFavorite(fav.id) }) {
+                                Icon(
+                                    Icons.Default.DeleteOutline,
+                                    contentDescription = "즐겨찾기 삭제",
+                                    tint = Color(0xFF94A3B8)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -269,6 +377,26 @@ fun HomeScreen(
                     },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                 ) { Text("삭제") }
+            }
+        )
+    }
+
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            title = { Text("최근 본 만화 전체 삭제") },
+            text = { Text("최근 본 만화 목록을 모두 삭제하시겠습니까?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        storage.clearHistory()
+                        showClearHistoryDialog = false
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("삭제") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryDialog = false }) { Text("취소") }
             }
         )
     }

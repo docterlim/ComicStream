@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.comicstream.app.domain.model.AppSettings
+import com.comicstream.app.domain.model.FavoriteFolder
 import com.comicstream.app.domain.model.ReadingHistory
 import com.comicstream.app.domain.model.ServerConfig
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +27,7 @@ class AppStorage(private val context: Context) {
 
     private val serversFile = File(context.filesDir, "servers.json")
     private val historyFile = File(context.filesDir, "history.json")
+    private val favoritesFile = File(context.filesDir, "favorites.json")
     private val settingsFile = File(context.filesDir, "settings.json")
 
     /** 영구 썸네일 저장소: 설정에서 직접 삭제하지 않는 한 절대 자동 삭제되지 않음 */
@@ -39,6 +41,9 @@ class AppStorage(private val context: Context) {
 
     private val _history = MutableStateFlow<List<ReadingHistory>>(loadHistory())
     val history: StateFlow<List<ReadingHistory>> = _history.asStateFlow()
+
+    private val _favorites = MutableStateFlow<List<FavoriteFolder>>(loadFavorites())
+    val favorites: StateFlow<List<FavoriteFolder>> = _favorites.asStateFlow()
 
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -90,6 +95,53 @@ class AppStorage(private val context: Context) {
     fun getHistoryFor(serverId: String, filePath: String): ReadingHistory? {
         val key = "$serverId:$filePath"
         return _history.value.firstOrNull { it.id == key }
+    }
+
+    fun removeHistory(historyId: String) {
+        val updated = _history.value.filterNot { it.id == historyId }
+        _history.value = updated
+        historyFile.writeText(json.encodeToString(updated))
+    }
+
+    fun clearHistory() {
+        _history.value = emptyList()
+        historyFile.writeText("[]")
+    }
+
+    private fun loadFavorites(): List<FavoriteFolder> {
+        if (!favoritesFile.exists()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<FavoriteFolder>>(favoritesFile.readText())
+                .sortedByDescending { it.createdAt }
+        }.getOrDefault(emptyList())
+    }
+
+    fun toggleFavorite(server: ServerConfig, folderPath: String, folderName: String): Boolean {
+        val normalizedPath = folderPath.trimEnd('/').ifBlank { "/" }
+        val key = "${server.id}:$normalizedPath"
+        val current = _favorites.value.toMutableList()
+        val removed = current.removeAll { it.id == key }
+        if (!removed) {
+            current.add(
+                0,
+                FavoriteFolder(
+                    id = key,
+                    serverId = server.id,
+                    serverAlias = server.alias.ifBlank { server.host },
+                    folderPath = normalizedPath,
+                    folderName = folderName.ifBlank { normalizedPath.substringAfterLast('/').ifBlank { "/" } }
+                )
+            )
+        }
+        _favorites.value = current
+        favoritesFile.writeText(json.encodeToString(current))
+        return !removed
+    }
+
+    fun removeFavorite(favoriteId: String) {
+        val updated = _favorites.value.filterNot { it.id == favoriteId }
+        _favorites.value = updated
+        favoritesFile.writeText(json.encodeToString(updated))
     }
 
     private fun loadSettings(): AppSettings {

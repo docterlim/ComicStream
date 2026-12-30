@@ -1,15 +1,20 @@
 package com.comicstream.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -28,6 +34,7 @@ import com.comicstream.app.data.remote.RemoteClient
 import com.comicstream.app.data.streaming.RemoteArchiveSession
 import com.comicstream.app.data.streaming.RemoteClientFactory
 import com.comicstream.app.data.streaming.sortRemoteEntries
+import com.comicstream.app.domain.model.BrowserViewMode
 import com.comicstream.app.domain.model.RemoteEntry
 import com.comicstream.app.domain.model.ServerConfig
 import com.comicstream.app.domain.model.SortField
@@ -40,21 +47,24 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun BrowserScreen(
     storage: AppStorage,
     server: ServerConfig,
+    initialPathOverride: String? = null,
     onBack: () -> Unit,
     onOpenArchive: (RemoteEntry) -> Unit,
     onOpenImageFolder: (folderPath: String, imagePaths: List<String>) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     val history by storage.history.collectAsState()
+    val favorites by storage.favorites.collectAsState()
     val settings by storage.settings.collectAsState()
 
-    var currentPath by rememberSaveable(server.id) {
-        mutableStateOf(server.initialPath.ifBlank { "/" })
+    var currentPath by rememberSaveable(server.id, initialPathOverride) {
+        mutableStateOf((initialPathOverride ?: server.initialPath).ifBlank { "/" })
     }
     var entries by remember { mutableStateOf<List<RemoteEntry>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
@@ -63,8 +73,8 @@ fun BrowserScreen(
     var showSearch by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
     var solidWarningEntry by remember { mutableStateOf<RemoteEntry?>(null) }
+    var inspectedEntry by remember { mutableStateOf<RemoteEntry?>(null) }
 
-    // 썸네일 생성 완료 시 해당 행만 리컴포지션하기 위한 버전 맵
     val thumbVersions = remember { mutableStateMapOf<String, Int>() }
     val thumbSemaphore = remember { Semaphore(2) }
     val clientHolder = remember(server.id) { mutableStateOf<RemoteClient?>(null) }
@@ -93,7 +103,7 @@ fun BrowserScreen(
         }
     }
 
-    LaunchedEffect(server.id) {
+    LaunchedEffect(server.id, initialPathOverride) {
         loadDirectory(currentPath)
     }
 
@@ -162,7 +172,24 @@ fun BrowserScreen(
         ).map { it.path }
     }
 
+    val normalizedCurrentPath = currentPath.trimEnd('/').ifBlank { "/" }
+    val isCurrentFolderFavorite = favorites.any { it.id == "${server.id}:$normalizedCurrentPath" }
+
+    fun handleEntryClick(entry: RemoteEntry) {
+        when {
+            entry.isDirectory -> loadDirectory(entry.path)
+            entry.isZipArchive -> onOpenArchive(entry)
+            entry.isSolidWarningArchive -> solidWarningEntry = entry
+            entry.isImageFile -> {
+                val idx = folderImages.indexOf(entry.path).coerceAtLeast(0)
+                val reordered = folderImages.drop(idx) + folderImages.take(idx)
+                onOpenImageFolder(currentPath, reordered)
+            }
+        }
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -205,6 +232,38 @@ fun BrowserScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = {
+                        val added = storage.toggleFavorite(
+                            server = server,
+                            folderPath = normalizedCurrentPath,
+                            folderName = normalizedCurrentPath.substringAfterLast('/').ifBlank { server.alias }
+                        )
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                if (added) "현재 폴더를 즐겨찾기에 추가했습니다." else "즐겨찾기에서 해제했습니다."
+                            )
+                        }
+                    }) {
+                        Icon(
+                            if (isCurrentFolderFavorite) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = "현재 폴더 즐겨찾기",
+                            tint = if (isCurrentFolderFavorite) Color(0xFFFACC15) else Color.White
+                        )
+                    }
+                    IconButton(onClick = {
+                        val nextMode = if (settings.browserViewMode == BrowserViewMode.LIST) {
+                            BrowserViewMode.GRID
+                        } else {
+                            BrowserViewMode.LIST
+                        }
+                        storage.updateSettings(settings.copy(browserViewMode = nextMode))
+                    }) {
+                        Icon(
+                            if (settings.browserViewMode == BrowserViewMode.LIST) Icons.Default.GridView
+                            else Icons.AutoMirrored.Filled.ViewList,
+                            contentDescription = "보기 형식 전환"
+                        )
+                    }
                     IconButton(onClick = {
                         showSearch = !showSearch
                         if (!showSearch) searchQuery = ""
@@ -277,7 +336,7 @@ fun BrowserScreen(
                     color = AccentTeal.copy(alpha = 0.12f),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onOpenImageFolder(currentPath, folderImages) }
+                        .combinedClickable(onClick = { onOpenImageFolder(currentPath, folderImages) })
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -338,6 +397,125 @@ fun BrowserScreen(
                         )
                     }
 
+                    settings.browserViewMode == BrowserViewMode.GRID -> {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 108.dp),
+                            contentPadding = PaddingValues(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(filteredEntries, key = { it.path }) { entry ->
+                                val itemHistory = history.firstOrNull { it.id == "${server.id}:${entry.path}" }
+                                val thumbVersion = thumbVersions[entry.path] ?: 0
+                                val thumbFile = remember(entry.path, thumbVersion) {
+                                    storage.getThumbnailFile(server.id, entry.path)
+                                }
+                                val normalizedEntryPath = entry.path.trimEnd('/').ifBlank { "/" }
+                                val isEntryFav = entry.isDirectory &&
+                                    favorites.any { it.id == "${server.id}:$normalizedEntryPath" }
+
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .combinedClickable(
+                                            onClick = { handleEntryClick(entry) },
+                                            onLongClick = { inspectedEntry = entry }
+                                        ),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                                ) {
+                                    Column {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(0.72f)
+                                                .background(
+                                                    if (entry.isDirectory) Color(0xFFE2E8F0)
+                                                    else Color(0xFFDBEAFE)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (!entry.isDirectory && thumbFile.exists()) {
+                                                AsyncImage(
+                                                    model = thumbFile,
+                                                    contentDescription = entry.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = when {
+                                                        entry.isDirectory -> Icons.Default.Folder
+                                                        entry.isImageFile -> Icons.Default.Image
+                                                        else -> Icons.Default.MenuBook
+                                                    },
+                                                    contentDescription = null,
+                                                    tint = if (entry.isDirectory) Color(0xFF64748B) else PrimaryBlue,
+                                                    modifier = Modifier.size(38.dp)
+                                                )
+                                            }
+
+                                            if (itemHistory != null) {
+                                                val isDone = itemHistory.currentPage + 1 >= itemHistory.totalPages
+                                                Surface(
+                                                    color = (if (isDone) AccentTeal else PrimaryBlue).copy(alpha = 0.88f),
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(6.dp)
+                                                ) {
+                                                    Text(
+                                                        if (isDone) "완독" else "${itemHistory.currentPage + 1}/${itemHistory.totalPages}p",
+                                                        color = Color.White,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            if (entry.isDirectory) {
+                                                IconButton(
+                                                    onClick = {
+                                                        val added = storage.toggleFavorite(server, normalizedEntryPath, entry.name)
+                                                        scope.launch {
+                                                            snackbarHostState.showSnackbar(
+                                                                if (added) "'${entry.name}' 즐겨찾기 추가" else "즐겨찾기 해제"
+                                                            )
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .size(32.dp)
+                                                ) {
+                                                    Icon(
+                                                        if (isEntryFav) Icons.Default.Star else Icons.Default.StarBorder,
+                                                        contentDescription = "즐겨찾기",
+                                                        tint = if (isEntryFav) Color(0xFFFACC15) else Color(0xFF475569),
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Text(
+                                            text = entry.name,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 2,
+                                            minLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Start,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     else -> {
                         LazyColumn(
                             contentPadding = PaddingValues(12.dp),
@@ -349,22 +527,18 @@ fun BrowserScreen(
                                 val thumbFile = remember(entry.path, thumbVersion) {
                                     storage.getThumbnailFile(server.id, entry.path)
                                 }
+                                val normalizedEntryPath = entry.path.trimEnd('/').ifBlank { "/" }
+                                val isEntryFav = entry.isDirectory &&
+                                    favorites.any { it.id == "${server.id}:$normalizedEntryPath" }
 
                                 Card(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable {
-                                            when {
-                                                entry.isDirectory -> loadDirectory(entry.path)
-                                                entry.isZipArchive -> onOpenArchive(entry)
-                                                entry.isSolidWarningArchive -> solidWarningEntry = entry
-                                                entry.isImageFile -> {
-                                                    val idx = folderImages.indexOf(entry.path).coerceAtLeast(0)
-                                                    val reordered = folderImages.drop(idx) + folderImages.take(idx)
-                                                    onOpenImageFolder(currentPath, reordered)
-                                                }
-                                            }
-                                        },
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .combinedClickable(
+                                            onClick = { handleEntryClick(entry) },
+                                            onLongClick = { inspectedEntry = entry }
+                                        ),
                                     elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                                 ) {
                                     Row(
@@ -373,7 +547,6 @@ fun BrowserScreen(
                                             .padding(10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        // 좌측 썸네일 영역
                                         Box(
                                             modifier = Modifier
                                                 .size(width = 48.dp, height = 64.dp)
@@ -428,6 +601,23 @@ fun BrowserScreen(
                                             )
                                         }
 
+                                        if (entry.isDirectory) {
+                                            IconButton(onClick = {
+                                                val added = storage.toggleFavorite(server, normalizedEntryPath, entry.name)
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        if (added) "'${entry.name}' 즐겨찾기 추가" else "즐겨찾기 해제"
+                                                    )
+                                                }
+                                            }) {
+                                                Icon(
+                                                    if (isEntryFav) Icons.Default.Star else Icons.Default.StarBorder,
+                                                    contentDescription = "즐겨찾기",
+                                                    tint = if (isEntryFav) Color(0xFFFACC15) else Color(0xFF94A3B8)
+                                                )
+                                            }
+                                        }
+
                                         if (itemHistory != null) {
                                             val isDone = itemHistory.currentPage + 1 >= itemHistory.totalPages
                                             Surface(
@@ -451,6 +641,53 @@ fun BrowserScreen(
                 }
             }
         }
+    }
+
+    // 긴 파일명 전체 확인 및 즐겨찾기/열기 롱클릭 다이얼로그
+    inspectedEntry?.let { entry ->
+        val normalizedEntryPath = entry.path.trimEnd('/').ifBlank { "/" }
+        val isEntryFav = entry.isDirectory && favorites.any { it.id == "${server.id}:$normalizedEntryPath" }
+        AlertDialog(
+            onDismissRequest = { inspectedEntry = null },
+            title = { Text(if (entry.isDirectory) "폴더 상세 정보" else "파일 상세 정보") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("전체 이름:", style = MaterialTheme.typography.labelMedium, color = Color(0xFF64748B))
+                    Text(entry.name, fontWeight = FontWeight.Bold)
+                    if (!entry.isDirectory) {
+                        Text("크기: ${formatSize(entry.size)}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text("경로: ${entry.path}", style = MaterialTheme.typography.bodySmall, color = Color(0xFF64748B))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    inspectedEntry = null
+                    handleEntryClick(entry)
+                }) {
+                    Text(if (entry.isDirectory) "폴더 열기" else "바로 보기")
+                }
+            },
+            dismissButton = {
+                if (entry.isDirectory) {
+                    TextButton(onClick = {
+                        val added = storage.toggleFavorite(server, normalizedEntryPath, entry.name)
+                        inspectedEntry = null
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                if (added) "'${entry.name}' 즐겨찾기 추가" else "즐겨찾기 해제"
+                            )
+                        }
+                    }) {
+                        Text(if (isEntryFav) "즐겨찾기 해제" else "즐겨찾기 추가")
+                    }
+                } else {
+                    TextButton(onClick = { inspectedEntry = null }) {
+                        Text("닫기")
+                    }
+                }
+            }
+        )
     }
 
     solidWarningEntry?.let { entry ->

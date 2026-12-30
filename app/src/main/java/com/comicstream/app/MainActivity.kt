@@ -50,6 +50,10 @@ class MainActivity : ComponentActivity() {
                                 val encName = encode(item.fileName)
                                 navController.navigate("viewer/${item.serverId}?path=$encPath&name=$encName&size=0")
                             },
+                            onOpenFavorite = { fav ->
+                                val encPath = encode(fav.folderPath)
+                                navController.navigate("browser/${fav.serverId}?path=$encPath")
+                            },
                             onOpenSettings = {
                                 navController.navigate("settings")
                             }
@@ -66,10 +70,14 @@ class MainActivity : ComponentActivity() {
                     }
 
                     composable(
-                        route = "browser/{serverId}",
-                        arguments = listOf(navArgument("serverId") { type = NavType.StringType })
+                        route = "browser/{serverId}?path={path}",
+                        arguments = listOf(
+                            navArgument("serverId") { type = NavType.StringType },
+                            navArgument("path") { type = NavType.StringType; nullable = true; defaultValue = null }
+                        )
                     ) { backStackEntry ->
                         val serverId = backStackEntry.arguments?.getString("serverId").orEmpty()
+                        val initialPathOverride = backStackEntry.arguments?.getString("path")?.let { decode(it) }
                         val server = servers.firstOrNull { it.id == serverId }
                         if (server == null) {
                             LaunchedEffect(Unit) { navController.popBackStack() }
@@ -77,6 +85,7 @@ class MainActivity : ComponentActivity() {
                             BrowserScreen(
                                 storage = storage,
                                 server = server,
+                                initialPathOverride = initialPathOverride,
                                 onBack = { navController.popBackStack() },
                                 onOpenArchive = { entry ->
                                     folderViewerImages = emptyList()

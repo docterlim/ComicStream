@@ -80,6 +80,22 @@ enum class TapZoneMode(val label: String) {
 }
 
 @Serializable
+enum class BrowserViewMode(val label: String) {
+    LIST("목록형"),
+    GRID("바둑판형")
+}
+
+@Serializable
+data class FavoriteFolder(
+    val id: String, // "${serverId}:${folderPath}"
+    val serverId: String,
+    val serverAlias: String,
+    val folderPath: String,
+    val folderName: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
 data class ReadingHistory(
     val id: String, // "${serverId}:${filePath}"
     val serverId: String,
@@ -102,5 +118,6 @@ data class AppSettings(
     val sortField: SortField = SortField.NAME,
     val sortOrder: SortOrder = SortOrder.ASC,
     val tapZoneMode: TapZoneMode = TapZoneMode.HORIZONTAL,
-    val reverseTapDirection: Boolean = false
+    val reverseTapDirection: Boolean = false,
+    val browserViewMode: BrowserViewMode = BrowserViewMode.LIST
 )
