@@ -1,5 +1,6 @@
 package com.comicstream.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -12,6 +13,7 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,7 +53,9 @@ fun BrowserScreen(
     val history by storage.history.collectAsState()
     val settings by storage.settings.collectAsState()
 
-    var currentPath by remember { mutableStateOf(server.initialPath.ifBlank { "/" }) }
+    var currentPath by rememberSaveable(server.id) {
+        mutableStateOf(server.initialPath.ifBlank { "/" })
+    }
     var entries by remember { mutableStateOf<List<RemoteEntry>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -91,6 +95,21 @@ fun BrowserScreen(
 
     LaunchedEffect(server.id) {
         loadDirectory(currentPath)
+    }
+
+    val navigateUpOrBack = {
+        val root = server.initialPath.ifBlank { "/" }.trimEnd('/').ifBlank { "/" }
+        val normalizedCurrent = currentPath.trimEnd('/').ifBlank { "/" }
+        if (normalizedCurrent == root || normalizedCurrent == "/") {
+            onBack()
+        } else {
+            val parent = normalizedCurrent.substringBeforeLast('/', "/").ifBlank { "/" }
+            loadDirectory(parent)
+        }
+    }
+
+    BackHandler(enabled = !showSearch) {
+        navigateUpOrBack()
     }
 
     // 리스트에 보이는 ZIP/CBZ 항목의 표지 썸네일을 백그라운드에서 자동 생성 (이미 영구 저장된 경우 건너뜀)
@@ -181,16 +200,7 @@ fun BrowserScreen(
                     actionIconContentColor = Color.White
                 ),
                 navigationIcon = {
-                    IconButton(onClick = {
-                        val root = server.initialPath.ifBlank { "/" }
-                        if (currentPath == root || currentPath == "/") {
-                            onBack()
-                        } else {
-                            val parent = currentPath.trimEnd('/').substringBeforeLast('/', "/")
-                                .ifBlank { "/" }
-                            loadDirectory(parent)
-                        }
-                    }) {
+                    IconButton(onClick = navigateUpOrBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "상위/뒤로")
                     }
                 },
