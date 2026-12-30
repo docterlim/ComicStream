@@ -7,12 +7,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.comicstream.app.data.local.AppStorage
-import com.comicstream.app.domain.model.PageNavPosition
+import com.comicstream.app.domain.model.TapZoneMode
 import com.comicstream.app.ui.theme.PrimaryBlue
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -155,33 +156,55 @@ fun SettingsScreen(
             }
 
             Text(
-                "뷰어 조작 버튼 배치",
+                "뷰어 터치 넘김 설정",
                 style = MaterialTheme.typography.titleSmall,
                 color = PrimaryBlue,
                 fontWeight = FontWeight.Bold
             )
 
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text("페이지 이전/다음 버튼 위치", fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(4.dp))
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("터치 페이지 넘김 영역 (중앙 탭은 메뉴)", fontWeight = FontWeight.SemiBold)
                     Text(
-                        "뷰어 화면에서 이전/다음 페이지 이동 버튼의 배치를 선택합니다.",
+                        "화면을 좌/우 또는 상/하로 나누어 탭했을 때 이전/다음 페이지로 이동합니다.",
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF64748B)
                     )
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        PageNavPosition.entries.forEach { pos ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TapZoneMode.entries.forEach { mode ->
                             FilterChip(
-                                selected = settings.pageNavPosition == pos,
-                                onClick = { storage.updateSettings(settings.copy(pageNavPosition = pos)) },
-                                label = { Text(pos.label) }
+                                selected = settings.tapZoneMode == mode,
+                                onClick = { storage.updateSettings(settings.copy(tapZoneMode = mode)) },
+                                label = { Text(mode.label) }
                             )
                         }
+                    }
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val dirDesc = if (settings.tapZoneMode == TapZoneMode.HORIZONTAL) {
+                            if (settings.reverseTapDirection) "좌측 탭 = 다음 / 우측 탭 = 이전" else "좌측 탭 = 이전 / 우측 탭 = 다음"
+                        } else {
+                            if (settings.reverseTapDirection) "상단 탭 = 다음 / 하단 탭 = 이전" else "상단 탭 = 이전 / 하단 탭 = 다음"
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("이전/다음 터치 방향 반전", fontWeight = FontWeight.SemiBold)
+                            Text(dirDesc, style = MaterialTheme.typography.bodySmall, color = Color(0xFF64748B))
+                        }
+                        Switch(
+                            checked = settings.reverseTapDirection,
+                            onCheckedChange = {
+                                storage.updateSettings(settings.copy(reverseTapDirection = it))
+                            }
+                        )
                     }
                 }
             }

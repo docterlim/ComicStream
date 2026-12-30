@@ -74,12 +74,9 @@ enum class SortOrder(val label: String) {
 }
 
 @Serializable
-enum class PageNavPosition(val label: String) {
-    LEFT_RIGHT("좌/우 분할"),
-    LEFT("왼쪽"),
-    RIGHT("오른쪽"),
-    TOP("상단"),
-    BOTTOM("하단")
+enum class TapZoneMode(val label: String) {
+    HORIZONTAL("좌 / 우 탭"),
+    VERTICAL("상 / 하 탭")
 }
 
 @Serializable
@@ -104,5 +101,6 @@ data class AppSettings(
     val defaultEncoding: String = "UTF-8",
     val sortField: SortField = SortField.NAME,
     val sortOrder: SortOrder = SortOrder.ASC,
-    val pageNavPosition: PageNavPosition = PageNavPosition.LEFT_RIGHT
+    val tapZoneMode: TapZoneMode = TapZoneMode.HORIZONTAL,
+    val reverseTapDirection: Boolean = false
 )

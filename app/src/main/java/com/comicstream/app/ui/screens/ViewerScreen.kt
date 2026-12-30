@@ -14,16 +14,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -31,16 +29,17 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.comicstream.app.data.local.AppStorage
 import com.comicstream.app.data.streaming.ComicPageManager
 import com.comicstream.app.data.streaming.RemoteArchiveSession
 import com.comicstream.app.data.streaming.RemoteClientFactory
-import com.comicstream.app.domain.model.PageNavPosition
 import com.comicstream.app.domain.model.ReadingDirection
 import com.comicstream.app.domain.model.ReadingHistory
 import com.comicstream.app.domain.model.ScaleMode
 import com.comicstream.app.domain.model.ServerConfig
+import com.comicstream.app.domain.model.TapZoneMode
 import com.comicstream.app.ui.theme.PrimaryBlue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -213,8 +212,21 @@ fun ViewerScreen(
                         state = listState,
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(Unit) {
-                                detectTapGestures(onTap = { showHud = !showHud })
+                            .pointerInput(settings.tapZoneMode, settings.reverseTapDirection, total) {
+                                detectTapGestures(
+                                    onTap = { offset ->
+                                        handleTapZone(
+                                            offset = offset,
+                                            size = size,
+                                            tapZoneMode = settings.tapZoneMode,
+                                            readingDirection = readingDirection,
+                                            reverseTapDirection = settings.reverseTapDirection,
+                                            onPrev = { if (currentPage > 0) currentPage -= 1 },
+                                            onNext = { if (currentPage < total - 1) currentPage += 1 },
+                                            onToggleHud = { showHud = !showHud }
+                                        )
+                                    }
+                                )
                             }
                     ) {
                         items(total, key = { it }) { idx ->
@@ -249,29 +261,25 @@ fun ViewerScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .pointerInput(readingDirection, total) {
+                                .pointerInput(readingDirection, settings.tapZoneMode, settings.reverseTapDirection, total) {
                                     detectTapGestures(
                                         onTap = { offset ->
-                                            val w = size.width
-                                            when {
-                                                offset.x < w * 0.3f -> {
-                                                    val next = if (readingDirection == ReadingDirection.RIGHT_TO_LEFT) {
-                                                        (pagerState.currentPage + 1).coerceAtMost(total - 1)
-                                                    } else {
-                                                        (pagerState.currentPage - 1).coerceAtLeast(0)
-                                                    }
+                                            handleTapZone(
+                                                offset = offset,
+                                                size = size,
+                                                tapZoneMode = settings.tapZoneMode,
+                                                readingDirection = readingDirection,
+                                                reverseTapDirection = settings.reverseTapDirection,
+                                                onPrev = {
+                                                    val prev = (pagerState.currentPage - 1).coerceAtLeast(0)
+                                                    scope.launch { pagerState.animateScrollToPage(prev) }
+                                                },
+                                                onNext = {
+                                                    val next = (pagerState.currentPage + 1).coerceAtMost(total - 1)
                                                     scope.launch { pagerState.animateScrollToPage(next) }
-                                                }
-                                                offset.x > w * 0.7f -> {
-                                                    val next = if (readingDirection == ReadingDirection.RIGHT_TO_LEFT) {
-                                                        (pagerState.currentPage - 1).coerceAtLeast(0)
-                                                    } else {
-                                                        (pagerState.currentPage + 1).coerceAtMost(total - 1)
-                                                    }
-                                                    scope.launch { pagerState.animateScrollToPage(next) }
-                                                }
-                                                else -> showHud = !showHud
-                                            }
+                                                },
+                                                onToggleHud = { showHud = !showHud }
+                                            )
                                         }
                                     )
                                 },
@@ -377,19 +385,6 @@ fun ViewerScreen(
                         }
                     }
                 }
-                // 설정된 위치에 따른 이전/다음 페이지 버튼 배치
-                PageNavOverlay(
-                    position = settings.pageNavPosition,
-                    currentPage = currentPage,
-                    totalPages = total,
-                    showHud = showHud,
-                    onPrev = {
-                        if (currentPage > 0) currentPage -= 1
-                    },
-                    onNext = {
-                        if (currentPage < total - 1) currentPage += 1
-                    }
-                )
             }
         }
     }
@@ -428,18 +423,37 @@ fun ViewerScreen(
                     }
                 }
 
-                Text("페이지 이전/다음 버튼 위치", style = MaterialTheme.typography.labelLarge)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    PageNavPosition.entries.forEach { pos ->
+                Text("터치 페이지 넘김 영역 (중앙 탭은 메뉴)", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TapZoneMode.entries.forEach { mode ->
                         FilterChip(
-                            selected = settings.pageNavPosition == pos,
-                            onClick = { storage.updateSettings(settings.copy(pageNavPosition = pos)) },
-                            label = { Text(pos.label) }
+                            selected = settings.tapZoneMode == mode,
+                            onClick = { storage.updateSettings(settings.copy(tapZoneMode = mode)) },
+                            label = { Text(mode.label) }
                         )
                     }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val dirDesc = if (settings.tapZoneMode == TapZoneMode.HORIZONTAL) {
+                        if (settings.reverseTapDirection) "좌 = 다음 / 우 = 이전" else "좌 = 이전 / 우 = 다음"
+                    } else {
+                        if (settings.reverseTapDirection) "상 = 다음 / 하 = 이전" else "상 = 이전 / 하 = 다음"
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("이전/다음 터치 방향 반전", style = MaterialTheme.typography.labelLarge)
+                        Text(dirDesc, style = MaterialTheme.typography.bodySmall, color = Color(0xFF64748B))
+                    }
+                    Switch(
+                        checked = settings.reverseTapDirection,
+                        onCheckedChange = {
+                            storage.updateSettings(settings.copy(reverseTapDirection = it))
+                        }
+                    )
                 }
 
                 Text("압축파일 파일명 인코딩 (한글 깨짐 시 전환)", style = MaterialTheme.typography.labelLarge)
@@ -462,130 +476,34 @@ fun ViewerScreen(
     }
 }
 
-@Composable
-private fun BoxScope.PageNavOverlay(
-    position: PageNavPosition,
-    currentPage: Int,
-    totalPages: Int,
-    showHud: Boolean,
+private fun handleTapZone(
+    offset: Offset,
+    size: IntSize,
+    tapZoneMode: TapZoneMode,
+    readingDirection: ReadingDirection,
+    reverseTapDirection: Boolean,
     onPrev: () -> Unit,
-    onNext: () -> Unit
+    onNext: () -> Unit,
+    onToggleHud: () -> Unit
 ) {
-    if (totalPages <= 1) return
-
-    val canPrev = currentPage > 0
-    val canNext = currentPage < totalPages - 1
-
-    when (position) {
-        PageNavPosition.LEFT_RIGHT -> {
-            NavPillButton(
-                label = "이전",
-                isPrev = true,
-                enabled = canPrev,
-                onClick = onPrev,
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 10.dp)
-            )
-            NavPillButton(
-                label = "다음",
-                isPrev = false,
-                enabled = canNext,
-                onClick = onNext,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 10.dp)
-            )
-        }
-
-        PageNavPosition.LEFT -> {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                NavPillButton(label = "이전", isPrev = true, enabled = canPrev, onClick = onPrev)
-                NavPillButton(label = "다음", isPrev = false, enabled = canNext, onClick = onNext)
+    when (tapZoneMode) {
+        TapZoneMode.HORIZONTAL -> {
+            val w = size.width.toFloat()
+            val isRtl = (readingDirection == ReadingDirection.RIGHT_TO_LEFT)
+            val flip = isRtl xor reverseTapDirection
+            when {
+                offset.x < w * 0.3f -> if (flip) onNext() else onPrev()
+                offset.x > w * 0.7f -> if (flip) onPrev() else onNext()
+                else -> onToggleHud()
             }
         }
 
-        PageNavPosition.RIGHT -> {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                NavPillButton(label = "이전", isPrev = true, enabled = canPrev, onClick = onPrev)
-                NavPillButton(label = "다음", isPrev = false, enabled = canNext, onClick = onNext)
-            }
-        }
-
-        PageNavPosition.TOP -> {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = if (showHud) 68.dp else 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                NavPillButton(label = "이전", isPrev = true, enabled = canPrev, onClick = onPrev)
-                NavPillButton(label = "다음", isPrev = false, enabled = canNext, onClick = onNext)
-            }
-        }
-
-        PageNavPosition.BOTTOM -> {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = if (showHud) 88.dp else 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                NavPillButton(label = "이전", isPrev = true, enabled = canPrev, onClick = onPrev)
-                NavPillButton(label = "다음", isPrev = false, enabled = canNext, onClick = onNext)
-            }
-        }
-    }
-}
-
-@Composable
-private fun NavPillButton(
-    label: String,
-    isPrev: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(24.dp),
-        color = Color(0x990F172A),
-        contentColor = if (enabled) Color.White else Color.White.copy(alpha = 0.35f),
-        modifier = modifier
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (isPrev) {
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                    contentDescription = label,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(2.dp))
-                Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-            } else {
-                Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(2.dp))
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = label,
-                    modifier = Modifier.size(18.dp)
-                )
+        TapZoneMode.VERTICAL -> {
+            val h = size.height.toFloat()
+            when {
+                offset.y < h * 0.3f -> if (reverseTapDirection) onNext() else onPrev()
+                offset.y > h * 0.7f -> if (reverseTapDirection) onPrev() else onNext()
+                else -> onToggleHud()
             }
         }
     }
