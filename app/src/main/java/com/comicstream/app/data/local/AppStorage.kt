@@ -1,0 +1,176 @@
+package com.comicstream.app.data.local
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import com.comicstream.app.domain.model.AppSettings
+import com.comicstream.app.domain.model.ReadingHistory
+import com.comicstream.app.domain.model.ServerConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+
+class AppStorage(private val context: Context) {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = false
+    }
+
+    private val serversFile = File(context.filesDir, "servers.json")
+    private val historyFile = File(context.filesDir, "history.json")
+    private val settingsFile = File(context.filesDir, "settings.json")
+
+    /** 영구 썸네일 저장소: 설정에서 직접 삭제하지 않는 한 절대 자동 삭제되지 않음 */
+    val thumbnailDir = File(context.filesDir, "thumbnails").apply { mkdirs() }
+
+    /** 임시 페이지 캐시: LRU 방식으로 용량 한도 내에서만 유지 */
+    val tempPageCacheDir = File(context.cacheDir, "pages").apply { mkdirs() }
+
+    private val _servers = MutableStateFlow<List<ServerConfig>>(loadServers())
+    val servers: StateFlow<List<ServerConfig>> = _servers.asStateFlow()
+
+    private val _history = MutableStateFlow<List<ReadingHistory>>(loadHistory())
+    val history: StateFlow<List<ReadingHistory>> = _history.asStateFlow()
+
+    private val _settings = MutableStateFlow(loadSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    private fun loadServers(): List<ServerConfig> {
+        if (!serversFile.exists()) return emptyList()
+        return runCatching {
+            val raw = json.decodeFromString<List<ServerConfig>>(serversFile.readText())
+            raw.map { it.copy(password = CryptoHelper.decrypt(it.password)) }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveServer(server: ServerConfig) {
+        val current = _servers.value.toMutableList()
+        val idx = current.indexOfFirst { it.id == server.id }
+        if (idx >= 0) current[idx] = server else current.add(server)
+        _servers.value = current
+        persistServers(current)
+    }
+
+    fun deleteServer(serverId: String) {
+        val updated = _servers.value.filterNot { it.id == serverId }
+        _servers.value = updated
+        persistServers(updated)
+    }
+
+    private fun persistServers(list: List<ServerConfig>) {
+        val encrypted = list.map { it.copy(password = CryptoHelper.encrypt(it.password)) }
+        serversFile.writeText(json.encodeToString(encrypted))
+    }
+
+    private fun loadHistory(): List<ReadingHistory> {
+        if (!historyFile.exists()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<ReadingHistory>>(historyFile.readText())
+                .sortedByDescending { it.lastReadAt }
+        }.getOrDefault(emptyList())
+    }
+
+    fun upsertHistory(item: ReadingHistory) {
+        val current = _history.value.toMutableList()
+        current.removeAll { it.id == item.id }
+        current.add(0, item)
+        val trimmed = current.take(100)
+        _history.value = trimmed
+        historyFile.writeText(json.encodeToString(trimmed))
+    }
+
+    fun getHistoryFor(serverId: String, filePath: String): ReadingHistory? {
+        val key = "$serverId:$filePath"
+        return _history.value.firstOrNull { it.id == key }
+    }
+
+    private fun loadSettings(): AppSettings {
+        if (!settingsFile.exists()) return AppSettings()
+        return runCatching {
+            json.decodeFromString<AppSettings>(settingsFile.readText())
+        }.getOrDefault(AppSettings())
+    }
+
+    fun updateSettings(newSettings: AppSettings) {
+        _settings.value = newSettings
+        settingsFile.writeText(json.encodeToString(newSettings))
+    }
+
+    // --- 영구 썸네일 저장소 (수동 삭제 전까지 계속 보존) ---
+
+    fun getThumbnailFile(serverId: String, remotePath: String): File {
+        val key = sha256("$serverId:$remotePath")
+        return File(thumbnailDir, "$key.webp")
+    }
+
+    fun hasThumbnail(serverId: String, remotePath: String): Boolean {
+        val file = getThumbnailFile(serverId, remotePath)
+        return file.exists() && file.length() > 0L
+    }
+
+    suspend fun saveThumbnailFromBytes(serverId: String, remotePath: String, imageBytes: ByteArray): File? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, bounds)
+                val targetWidth = 240
+                var sampleSize = 1
+                while (bounds.outWidth / sampleSize > targetWidth * 2) {
+                    sampleSize *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts)
+                    ?: return@withContext null
+
+                val outFile = getThumbnailFile(serverId, remotePath)
+                FileOutputStream(outFile).use { fos ->
+                    @Suppress("DEPRECATION")
+                    bitmap.compress(Bitmap.CompressFormat.WEBP, 80, fos)
+                }
+                bitmap.recycle()
+                outFile
+            }.getOrNull()
+        }
+
+    fun getThumbnailTotalBytes(): Long {
+        return thumbnailDir.listFiles()?.sumOf { it.length() } ?: 0L
+    }
+
+    fun clearAllThumbnails() {
+        thumbnailDir.listFiles()?.forEach { it.delete() }
+    }
+
+    // --- 임시 페이지 캐시 (LRU 한도 관리) ---
+
+    fun getTempPageCacheBytes(): Long {
+        return tempPageCacheDir.listFiles()?.sumOf { it.length() } ?: 0L
+    }
+
+    fun clearTempPageCache() {
+        tempPageCacheDir.listFiles()?.forEach { it.delete() }
+    }
+
+    fun trimTempPageCacheIfNeeded() {
+        val limitBytes = _settings.value.tempCacheLimitMb.toLong() * 1024L * 1024L
+        val files = tempPageCacheDir.listFiles()?.sortedBy { it.lastModified() }?.toMutableList() ?: return
+        var total = files.sumOf { it.length() }
+        while (total > limitBytes && files.isNotEmpty()) {
+            val oldest = files.removeAt(0)
+            total -= oldest.length()
+            oldest.delete()
+        }
+    }
+
+    private fun sha256(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray())
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+}
