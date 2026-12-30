@@ -12,9 +12,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.comicstream.app.data.local.AppStorage
+import com.comicstream.app.domain.model.PageNavPosition
 import com.comicstream.app.ui.theme.PrimaryBlue
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     storage: AppStorage,
@@ -147,6 +148,38 @@ fun SettingsScreen(
                                 selected = settings.defaultEncoding == enc,
                                 onClick = { storage.updateSettings(settings.copy(defaultEncoding = enc)) },
                                 label = { Text(enc) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                "뷰어 조작 버튼 배치",
+                style = MaterialTheme.typography.titleSmall,
+                color = PrimaryBlue,
+                fontWeight = FontWeight.Bold
+            )
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("페이지 이전/다음 버튼 위치", fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "뷰어 화면에서 이전/다음 페이지 이동 버튼의 배치를 선택합니다.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF64748B)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        PageNavPosition.entries.forEach { pos ->
+                            FilterChip(
+                                selected = settings.pageNavPosition == pos,
+                                onClick = { storage.updateSettings(settings.copy(pageNavPosition = pos)) },
+                                label = { Text(pos.label) }
                             )
                         }
                     }

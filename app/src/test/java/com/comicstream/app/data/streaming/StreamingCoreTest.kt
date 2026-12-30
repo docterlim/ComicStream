@@ -1,5 +1,8 @@
 package com.comicstream.app.data.streaming
 
+import com.comicstream.app.domain.model.RemoteEntry
+import com.comicstream.app.domain.model.SortField
+import com.comicstream.app.domain.model.SortOrder
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
 import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream
 import org.apache.commons.compress.archivers.zip.ZipFile
@@ -17,6 +20,25 @@ class StreamingCoreTest {
         val pages = listOf("page_10.jpg", "page_2.jpg", "page_1.jpg", "page_20.jpg")
         val sorted = pages.sortedWith(NaturalOrderComparator)
         assertEquals(listOf("page_1.jpg", "page_2.jpg", "page_10.jpg", "page_20.jpg"), sorted)
+    }
+
+    @Test
+    fun sortRemoteEntriesSupportsNameDateSizeWithFoldersFirst() {
+        val entries = listOf(
+            RemoteEntry("b.zip", "/b.zip", isDirectory = false, size = 300, modifiedTime = 1000L),
+            RemoteEntry("a.zip", "/a.zip", isDirectory = false, size = 100, modifiedTime = 3000L),
+            RemoteEntry("dir_z", "/dir_z", isDirectory = true, size = 0, modifiedTime = 500L),
+            RemoteEntry("dir_a", "/dir_a", isDirectory = true, size = 0, modifiedTime = 2000L)
+        )
+
+        val byNameAsc = sortRemoteEntries(entries, SortField.NAME, SortOrder.ASC)
+        assertEquals(listOf("dir_a", "dir_z", "a.zip", "b.zip"), byNameAsc.map { it.name })
+
+        val byDateDesc = sortRemoteEntries(entries, SortField.DATE, SortOrder.DESC)
+        assertEquals(listOf("dir_a", "dir_z", "a.zip", "b.zip"), byDateDesc.map { it.name })
+
+        val bySizeDesc = sortRemoteEntries(entries, SortField.SIZE, SortOrder.DESC)
+        assertEquals(listOf("dir_a", "dir_z", "b.zip", "a.zip"), bySizeDesc.map { it.name })
     }
 
     @Test

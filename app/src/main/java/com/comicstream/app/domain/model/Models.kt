@@ -61,6 +61,28 @@ enum class ScaleMode(val label: String) {
 }
 
 @Serializable
+enum class SortField(val label: String) {
+    NAME("이름순"),
+    DATE("날짜순"),
+    SIZE("크기순")
+}
+
+@Serializable
+enum class SortOrder(val label: String) {
+    ASC("오름차순"),
+    DESC("내림차순")
+}
+
+@Serializable
+enum class PageNavPosition(val label: String) {
+    LEFT_RIGHT("좌/우 분할"),
+    LEFT("왼쪽"),
+    RIGHT("오른쪽"),
+    TOP("상단"),
+    BOTTOM("하단")
+}
+
+@Serializable
 data class ReadingHistory(
     val id: String, // "${serverId}:${filePath}"
     val serverId: String,
@@ -79,5 +101,8 @@ data class AppSettings(
     val prefetchBehind: Int = 2,
     val allowMobileData: Boolean = true,
     val tempCacheLimitMb: Int = 500,
-    val defaultEncoding: String = "UTF-8"
+    val defaultEncoding: String = "UTF-8",
+    val sortField: SortField = SortField.NAME,
+    val sortOrder: SortOrder = SortOrder.ASC,
+    val pageNavPosition: PageNavPosition = PageNavPosition.LEFT_RIGHT
 )

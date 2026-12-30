@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,8 +25,11 @@ import com.comicstream.app.data.local.AppStorage
 import com.comicstream.app.data.remote.RemoteClient
 import com.comicstream.app.data.streaming.RemoteArchiveSession
 import com.comicstream.app.data.streaming.RemoteClientFactory
+import com.comicstream.app.data.streaming.sortRemoteEntries
 import com.comicstream.app.domain.model.RemoteEntry
 import com.comicstream.app.domain.model.ServerConfig
+import com.comicstream.app.domain.model.SortField
+import com.comicstream.app.domain.model.SortOrder
 import com.comicstream.app.ui.theme.AccentTeal
 import com.comicstream.app.ui.theme.PrimaryBlue
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +49,7 @@ fun BrowserScreen(
 ) {
     val scope = rememberCoroutineScope()
     val history by storage.history.collectAsState()
+    val settings by storage.settings.collectAsState()
 
     var currentPath by remember { mutableStateOf(server.initialPath.ifBlank { "/" }) }
     var entries by remember { mutableStateOf<List<RemoteEntry>>(emptyList()) }
@@ -52,6 +57,7 @@ fun BrowserScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
     var solidWarningEntry by remember { mutableStateOf<RemoteEntry?>(null) }
 
     // 썸네일 생성 완료 시 해당 행만 리컴포지션하기 위한 버전 맵
@@ -122,14 +128,19 @@ fun BrowserScreen(
         }
     }
 
-    val filteredEntries = remember(entries, searchQuery) {
+    val filteredEntries = remember(entries, searchQuery, settings.sortField, settings.sortOrder) {
         val visible = entries.filter { it.isDirectory || it.isComicArchive || it.isImageFile }
-        if (searchQuery.isBlank()) visible
+        val searched = if (searchQuery.isBlank()) visible
         else visible.filter { it.name.contains(searchQuery, ignoreCase = true) }
+        sortRemoteEntries(searched, settings.sortField, settings.sortOrder)
     }
 
-    val folderImages = remember(entries) {
-        entries.filter { it.isImageFile }.map { it.path }
+    val folderImages = remember(entries, settings.sortField, settings.sortOrder) {
+        sortRemoteEntries(
+            entries.filter { it.isImageFile },
+            settings.sortField,
+            settings.sortOrder
+        ).map { it.path }
     }
 
     Scaffold(
@@ -189,6 +200,55 @@ fun BrowserScreen(
                         if (!showSearch) searchQuery = ""
                     }) {
                         Icon(if (showSearch) Icons.Default.Close else Icons.Default.Search, contentDescription = "검색")
+                    }
+                    Box {
+                        IconButton(onClick = { showSortMenu = true }) {
+                            Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "정렬")
+                        }
+                        DropdownMenu(
+                            expanded = showSortMenu,
+                            onDismissRequest = { showSortMenu = false }
+                        ) {
+                            SortField.entries.forEach { field ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            field.label,
+                                            fontWeight = if (settings.sortField == field) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        if (settings.sortField == field) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = PrimaryBlue)
+                                        }
+                                    },
+                                    onClick = {
+                                        storage.updateSettings(settings.copy(sortField = field))
+                                        showSortMenu = false
+                                    }
+                                )
+                            }
+                            HorizontalDivider()
+                            SortOrder.entries.forEach { order ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            order.label,
+                                            fontWeight = if (settings.sortOrder == order) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        if (settings.sortOrder == order) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = PrimaryBlue)
+                                        }
+                                    },
+                                    onClick = {
+                                        storage.updateSettings(settings.copy(sortOrder = order))
+                                        showSortMenu = false
+                                    }
+                                )
+                            }
+                        }
                     }
                     IconButton(onClick = { loadDirectory(currentPath) }) {
                         Icon(Icons.Default.Refresh, contentDescription = "새로고침")

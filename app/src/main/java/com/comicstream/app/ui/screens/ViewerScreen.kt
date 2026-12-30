@@ -14,8 +14,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,6 +36,7 @@ import com.comicstream.app.data.local.AppStorage
 import com.comicstream.app.data.streaming.ComicPageManager
 import com.comicstream.app.data.streaming.RemoteArchiveSession
 import com.comicstream.app.data.streaming.RemoteClientFactory
+import com.comicstream.app.domain.model.PageNavPosition
 import com.comicstream.app.domain.model.ReadingDirection
 import com.comicstream.app.domain.model.ReadingHistory
 import com.comicstream.app.domain.model.ScaleMode
@@ -42,7 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ViewerScreen(
     storage: AppStorage,
@@ -54,6 +58,7 @@ fun ViewerScreen(
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val settings by storage.settings.collectAsState()
     val savedHistory = remember(server.id, remotePath) {
         storage.getHistoryFor(server.id, remotePath)
     }
@@ -198,6 +203,11 @@ fun ViewerScreen(
                     val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentPage)
                     LaunchedEffect(listState.firstVisibleItemIndex) {
                         currentPage = listState.firstVisibleItemIndex
+                    }
+                    LaunchedEffect(currentPage) {
+                        if (listState.firstVisibleItemIndex != currentPage) {
+                            listState.animateScrollToItem(currentPage)
+                        }
                     }
                     LazyColumn(
                         state = listState,
@@ -367,6 +377,19 @@ fun ViewerScreen(
                         }
                     }
                 }
+                // 설정된 위치에 따른 이전/다음 페이지 버튼 배치
+                PageNavOverlay(
+                    position = settings.pageNavPosition,
+                    currentPage = currentPage,
+                    totalPages = total,
+                    showHud = showHud,
+                    onPrev = {
+                        if (currentPage > 0) currentPage -= 1
+                    },
+                    onNext = {
+                        if (currentPage < total - 1) currentPage += 1
+                    }
+                )
             }
         }
     }
@@ -405,6 +428,20 @@ fun ViewerScreen(
                     }
                 }
 
+                Text("페이지 이전/다음 버튼 위치", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    PageNavPosition.entries.forEach { pos ->
+                        FilterChip(
+                            selected = settings.pageNavPosition == pos,
+                            onClick = { storage.updateSettings(settings.copy(pageNavPosition = pos)) },
+                            label = { Text(pos.label) }
+                        )
+                    }
+                }
+
                 Text("압축파일 파일명 인코딩 (한글 깨짐 시 전환)", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("UTF-8", "CP949", "EUC-KR").forEach { enc ->
@@ -420,6 +457,135 @@ fun ViewerScreen(
                 }
 
                 Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.PageNavOverlay(
+    position: PageNavPosition,
+    currentPage: Int,
+    totalPages: Int,
+    showHud: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit
+) {
+    if (totalPages <= 1) return
+
+    val canPrev = currentPage > 0
+    val canNext = currentPage < totalPages - 1
+
+    when (position) {
+        PageNavPosition.LEFT_RIGHT -> {
+            NavPillButton(
+                label = "이전",
+                isPrev = true,
+                enabled = canPrev,
+                onClick = onPrev,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 10.dp)
+            )
+            NavPillButton(
+                label = "다음",
+                isPrev = false,
+                enabled = canNext,
+                onClick = onNext,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 10.dp)
+            )
+        }
+
+        PageNavPosition.LEFT -> {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                NavPillButton(label = "이전", isPrev = true, enabled = canPrev, onClick = onPrev)
+                NavPillButton(label = "다음", isPrev = false, enabled = canNext, onClick = onNext)
+            }
+        }
+
+        PageNavPosition.RIGHT -> {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                NavPillButton(label = "이전", isPrev = true, enabled = canPrev, onClick = onPrev)
+                NavPillButton(label = "다음", isPrev = false, enabled = canNext, onClick = onNext)
+            }
+        }
+
+        PageNavPosition.TOP -> {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = if (showHud) 68.dp else 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                NavPillButton(label = "이전", isPrev = true, enabled = canPrev, onClick = onPrev)
+                NavPillButton(label = "다음", isPrev = false, enabled = canNext, onClick = onNext)
+            }
+        }
+
+        PageNavPosition.BOTTOM -> {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = if (showHud) 88.dp else 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                NavPillButton(label = "이전", isPrev = true, enabled = canPrev, onClick = onPrev)
+                NavPillButton(label = "다음", isPrev = false, enabled = canNext, onClick = onNext)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavPillButton(
+    label: String,
+    isPrev: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(24.dp),
+        color = Color(0x990F172A),
+        contentColor = if (enabled) Color.White else Color.White.copy(alpha = 0.35f),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isPrev) {
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                    contentDescription = label,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(2.dp))
+                Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            } else {
+                Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = label,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }
