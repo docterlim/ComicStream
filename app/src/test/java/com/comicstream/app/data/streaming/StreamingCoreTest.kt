@@ -42,6 +42,15 @@ class StreamingCoreTest {
     }
 
     @Test
+    fun hangulIndexHelperExtractsChosungAndAlphabet() {
+        assertEquals("ㅇ", HangulIndexHelper.extractIndexKey("원피스_108권.zip"))
+        assertEquals("ㄱ", HangulIndexHelper.extractIndexKey("귀멸의칼날.cbz"))
+        assertEquals("ㄱ", HangulIndexHelper.extractIndexKey("꼬마버스.zip"))
+        assertEquals("S", HangulIndexHelper.extractIndexKey("slam_dunk.zip"))
+        assertEquals("#", HangulIndexHelper.extractIndexKey("001_prologue.zip"))
+    }
+
+    @Test
     fun blockCachedSeekableByteChannelReadsZipWithoutFullDownload() {
         // 인메모리 ZIP 생성
         val baos = ByteArrayOutputStream()

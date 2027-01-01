@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import com.comicstream.app.domain.model.AppSettings
 import com.comicstream.app.domain.model.FavoriteFolder
 import com.comicstream.app.domain.model.ReadingHistory
+import com.comicstream.app.domain.model.RemoteEntry
 import com.comicstream.app.domain.model.ServerConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -219,6 +220,31 @@ class AppStorage(private val context: Context) {
             total -= oldest.length()
             oldest.delete()
         }
+    }
+
+    // --- 탐색기 세션 캐시 및 스크롤 위치 복원 ---
+
+    private val scrollPositions = mutableMapOf<String, Pair<Int, Int>>()
+    private val directoryCache = mutableMapOf<String, List<RemoteEntry>>()
+
+    fun saveScrollPosition(serverId: String, path: String, index: Int, offset: Int) {
+        val key = "$serverId:${path.trimEnd('/').ifBlank { "/" }}"
+        scrollPositions[key] = index to offset
+    }
+
+    fun getScrollPosition(serverId: String, path: String): Pair<Int, Int>? {
+        val key = "$serverId:${path.trimEnd('/').ifBlank { "/" }}"
+        return scrollPositions[key]
+    }
+
+    fun putCachedDirectory(serverId: String, path: String, entries: List<RemoteEntry>) {
+        val key = "$serverId:${path.trimEnd('/').ifBlank { "/" }}"
+        directoryCache[key] = entries
+    }
+
+    fun getCachedDirectory(serverId: String, path: String): List<RemoteEntry>? {
+        val key = "$serverId:${path.trimEnd('/').ifBlank { "/" }}"
+        return directoryCache[key]
     }
 
     private fun sha256(input: String): String {

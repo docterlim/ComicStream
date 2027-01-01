@@ -4,12 +4,19 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -23,14 +30,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.comicstream.app.data.local.AppStorage
 import com.comicstream.app.data.remote.RemoteClient
+import com.comicstream.app.data.streaming.HangulIndexHelper
 import com.comicstream.app.data.streaming.RemoteArchiveSession
 import com.comicstream.app.data.streaming.RemoteClientFactory
 import com.comicstream.app.data.streaming.sortRemoteEntries
@@ -46,6 +58,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -74,18 +87,49 @@ fun BrowserScreen(
     var showSortMenu by remember { mutableStateOf(false) }
     var solidWarningEntry by remember { mutableStateOf<RemoteEntry?>(null) }
     var inspectedEntry by remember { mutableStateOf<RemoteEntry?>(null) }
+    var activeJumpLabel by remember { mutableStateOf<String?>(null) }
+    var pendingRestorePath by remember { mutableStateOf<String?>(currentPath) }
+
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
 
     val thumbVersions = remember { mutableStateMapOf<String, Int>() }
     val thumbSemaphore = remember { Semaphore(2) }
     val clientHolder = remember(server.id) { mutableStateOf<RemoteClient?>(null) }
 
+    fun saveCurrentScroll() {
+        val (idx, off) = if (settings.browserViewMode == BrowserViewMode.GRID) {
+            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+        } else {
+            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }
+        storage.saveScrollPosition(server.id, currentPath, idx, off)
+    }
+
     DisposableEffect(server.id) {
         onDispose {
+            saveCurrentScroll()
             clientHolder.value?.close()
         }
     }
 
-    fun loadDirectory(targetPath: String) {
+    fun loadDirectory(targetPath: String, forceRefresh: Boolean = false) {
+        if (targetPath != currentPath) {
+            saveCurrentScroll()
+        }
+        currentPath = targetPath
+        pendingRestorePath = targetPath
+
+        if (!forceRefresh) {
+            val cached = storage.getCachedDirectory(server.id, targetPath)
+            if (cached != null) {
+                entries = cached
+                isLoading = false
+                errorMsg = null
+                return
+            }
+        }
+
         isLoading = true
         errorMsg = null
         scope.launch {
@@ -94,7 +138,7 @@ fun BrowserScreen(
                     clientHolder.value = it
                 }
                 val list = client.listDirectory(targetPath)
-                currentPath = targetPath
+                storage.putCachedDirectory(server.id, targetPath, list)
                 entries = list
             }.onFailure { e ->
                 errorMsg = e.message ?: "디렉터리를 불러올 수 없습니다."
@@ -104,7 +148,7 @@ fun BrowserScreen(
     }
 
     LaunchedEffect(server.id, initialPathOverride) {
-        loadDirectory(currentPath)
+        loadDirectory(currentPath, forceRefresh = false)
     }
 
     val navigateUpOrBack = {
@@ -164,6 +208,39 @@ fun BrowserScreen(
         sortRemoteEntries(searched, settings.sortField, settings.sortOrder)
     }
 
+    // 좌측 인덱스 바용 키 -> 첫 아이템 인덱스 매핑
+    val indexMap = remember(filteredEntries) {
+        val map = linkedMapOf<String, Int>()
+        filteredEntries.forEachIndexed { idx, entry ->
+            val key = HangulIndexHelper.extractIndexKey(entry.name)
+            if (!map.containsKey(key)) {
+                map[key] = idx
+            }
+        }
+        map
+    }
+
+    val indexKeys = remember(indexMap) {
+        HangulIndexHelper.ALL_INDEX_KEYS.filter { indexMap.containsKey(it) }
+    }
+
+    // 뷰어에서 돌아왔을 때 또는 폴더 전환 시 이전 스크롤 위치 복원
+    LaunchedEffect(pendingRestorePath, isLoading, filteredEntries.size, settings.browserViewMode) {
+        val restoreTarget = pendingRestorePath ?: return@LaunchedEffect
+        if (isLoading || filteredEntries.isEmpty() || restoreTarget != currentPath) return@LaunchedEffect
+        val saved = storage.getScrollPosition(server.id, restoreTarget)
+        if (saved != null) {
+            val (idx, off) = saved
+            val clampedIdx = idx.coerceIn(0, filteredEntries.lastIndex)
+            if (settings.browserViewMode == BrowserViewMode.GRID) {
+                gridState.scrollToItem(clampedIdx, off)
+            } else {
+                listState.scrollToItem(clampedIdx, off)
+            }
+        }
+        pendingRestorePath = null
+    }
+
     val folderImages = remember(entries, settings.sortField, settings.sortOrder) {
         sortRemoteEntries(
             entries.filter { it.isImageFile },
@@ -176,6 +253,7 @@ fun BrowserScreen(
     val isCurrentFolderFavorite = favorites.any { it.id == "${server.id}:$normalizedCurrentPath" }
 
     fun handleEntryClick(entry: RemoteEntry) {
+        saveCurrentScroll()
         when {
             entry.isDirectory -> loadDirectory(entry.path)
             entry.isZipArchive -> onOpenArchive(entry)
@@ -319,7 +397,7 @@ fun BrowserScreen(
                             }
                         }
                     }
-                    IconButton(onClick = { loadDirectory(currentPath) }) {
+                    IconButton(onClick = { loadDirectory(currentPath, forceRefresh = true) }) {
                         Icon(Icons.Default.Refresh, contentDescription = "새로고침")
                     }
                 }
@@ -398,9 +476,17 @@ fun BrowserScreen(
                     }
 
                     settings.browserViewMode == BrowserViewMode.GRID -> {
+                        val hasIndexBar = indexKeys.size >= 3
+                        val hasFastScroll = filteredEntries.size >= 8
                         LazyVerticalGrid(
+                            state = gridState,
                             columns = GridCells.Adaptive(minSize = 108.dp),
-                            contentPadding = PaddingValues(12.dp),
+                            contentPadding = PaddingValues(
+                                start = if (hasIndexBar) 32.dp else 12.dp,
+                                end = if (hasFastScroll) 24.dp else 12.dp,
+                                top = 12.dp,
+                                bottom = 12.dp
+                            ),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -517,8 +603,16 @@ fun BrowserScreen(
                     }
 
                     else -> {
+                        val hasIndexBar = indexKeys.size >= 3
+                        val hasFastScroll = filteredEntries.size >= 8
                         LazyColumn(
-                            contentPadding = PaddingValues(12.dp),
+                            state = listState,
+                            contentPadding = PaddingValues(
+                                start = if (hasIndexBar) 32.dp else 12.dp,
+                                end = if (hasFastScroll) 24.dp else 12.dp,
+                                top = 12.dp,
+                                bottom = 12.dp
+                            ),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(filteredEntries, key = { it.path }) { entry ->
@@ -639,6 +733,76 @@ fun BrowserScreen(
                         }
                     }
                 }
+
+                // 좌측 알파벳/한글 초성 바로 이동 인덱스 바
+                if (!isLoading && errorMsg == null && indexKeys.size >= 3) {
+                    LeftIndexJumpBar(
+                        keys = indexKeys,
+                        onSelectKey = { key ->
+                            activeJumpLabel = key
+                            val targetIdx = indexMap[key] ?: return@LeftIndexJumpBar
+                            scope.launch {
+                                if (settings.browserViewMode == BrowserViewMode.GRID) {
+                                    gridState.scrollToItem(targetIdx)
+                                } else {
+                                    listState.scrollToItem(targetIdx)
+                                }
+                            }
+                        },
+                        onDragEnd = { activeJumpLabel = null },
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 2.dp, top = 12.dp, bottom = 12.dp)
+                    )
+                }
+
+                // 우측 빠른 손 스크롤바
+                if (!isLoading && errorMsg == null && filteredEntries.size >= 8) {
+                    RightFastScrollbar(
+                        totalItems = filteredEntries.size,
+                        firstVisibleIndex = if (settings.browserViewMode == BrowserViewMode.GRID) {
+                            gridState.firstVisibleItemIndex
+                        } else {
+                            listState.firstVisibleItemIndex
+                        },
+                        onJumpToIndex = { targetIdx ->
+                            val clamped = targetIdx.coerceIn(0, filteredEntries.lastIndex)
+                            activeJumpLabel = HangulIndexHelper.extractIndexKey(filteredEntries[clamped].name)
+                            scope.launch {
+                                if (settings.browserViewMode == BrowserViewMode.GRID) {
+                                    gridState.scrollToItem(clamped)
+                                } else {
+                                    listState.scrollToItem(clamped)
+                                }
+                            }
+                        },
+                        onDragEnd = { activeJumpLabel = null },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 2.dp, top = 12.dp, bottom = 12.dp)
+                    )
+                }
+
+                // 드래그/터치 중 중앙 초성·알파벳 버블 표시
+                activeJumpLabel?.let { label ->
+                    Surface(
+                        color = PrimaryBlue.copy(alpha = 0.9f),
+                        shape = RoundedCornerShape(16.dp),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(72.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                color = Color.White,
+                                fontSize = 32.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -705,6 +869,121 @@ fun BrowserScreen(
                     Text("확인")
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun LeftIndexJumpBar(
+    keys: List<String>,
+    onSelectKey: (String) -> Unit,
+    onDragEnd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var barHeightPx by remember { mutableIntStateOf(1) }
+
+    Surface(
+        color = Color(0xCC1E293B),
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+            .width(24.dp)
+            .fillMaxHeight(0.82f)
+            .onSizeChanged { barHeightPx = it.height.coerceAtLeast(1) }
+            .pointerInput(keys) {
+                detectTapGestures { offset ->
+                    val idx = ((offset.y / barHeightPx) * keys.size).toInt().coerceIn(0, keys.lastIndex)
+                    onSelectKey(keys[idx])
+                    onDragEnd()
+                }
+            }
+            .pointerInput(keys) {
+                detectVerticalDragGestures(
+                    onDragStart = { offset ->
+                        val idx = ((offset.y / barHeightPx) * keys.size).toInt().coerceIn(0, keys.lastIndex)
+                        onSelectKey(keys[idx])
+                    },
+                    onVerticalDrag = { change, _ ->
+                        change.consume()
+                        val idx = ((change.position.y / barHeightPx) * keys.size).toInt().coerceIn(0, keys.lastIndex)
+                        onSelectKey(keys[idx])
+                    },
+                    onDragEnd = onDragEnd,
+                    onDragCancel = onDragEnd
+                )
+            }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceEvenly
+        ) {
+            keys.forEach { key ->
+                Text(
+                    text = key,
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RightFastScrollbar(
+    totalItems: Int,
+    firstVisibleIndex: Int,
+    onJumpToIndex: (Int) -> Unit,
+    onDragEnd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var trackHeightPx by remember { mutableIntStateOf(1) }
+    val thumbHeightDp = 44.dp
+    val maxIndex = (totalItems - 1).coerceAtLeast(1)
+    val fraction = (firstVisibleIndex.toFloat() / maxIndex).coerceIn(0f, 1f)
+
+    Box(
+        modifier = modifier
+            .width(20.dp)
+            .fillMaxHeight(0.88f)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0x220F172A))
+            .onSizeChanged { trackHeightPx = it.height.coerceAtLeast(1) }
+            .pointerInput(totalItems) {
+                detectTapGestures { offset ->
+                    val ratio = (offset.y / trackHeightPx).coerceIn(0f, 1f)
+                    onJumpToIndex((ratio * maxIndex).roundToInt())
+                    onDragEnd()
+                }
+            }
+            .pointerInput(totalItems) {
+                detectVerticalDragGestures(
+                    onDragStart = { offset ->
+                        val ratio = (offset.y / trackHeightPx).coerceIn(0f, 1f)
+                        onJumpToIndex((ratio * maxIndex).roundToInt())
+                    },
+                    onVerticalDrag = { change, _ ->
+                        change.consume()
+                        val ratio = (change.position.y / trackHeightPx).coerceIn(0f, 1f)
+                        onJumpToIndex((ratio * maxIndex).roundToInt())
+                    },
+                    onDragEnd = onDragEnd,
+                    onDragCancel = onDragEnd
+                )
+            }
+    ) {
+        val usablePx = (trackHeightPx - 120).coerceAtLeast(1)
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(0, (fraction * usablePx).roundToInt()) }
+                .align(Alignment.TopCenter)
+                .width(12.dp)
+                .height(thumbHeightDp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(PrimaryBlue.copy(alpha = 0.85f))
         )
     }
 }
